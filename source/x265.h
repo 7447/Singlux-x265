@@ -1837,6 +1837,18 @@ typedef struct x265_param
     * */
     int       dupThreshold;
 
+    /* Experimental: force POC 0 as the only L0 reference for all P-frames after the first IDR. */
+    int       bSingleRefIDR0;
+
+    /* Experimental: force SPS log2_max_pic_order_cnt_lsb when single-ref-idr0 is enabled. */
+    int       singleRefPocLsbBits;
+
+    /* Experimental: every N frames, use the current segment root (IDR) as reference. */
+    int       ltrUseInterval;
+
+    /* Experimental: create a new IDR segment boundary every M frames. */
+    int       idrSegmentInterval;
+
     /*Input sequence bit depth. It can be either 8bit, 10bit or 12bit.*/
     int       sourceBitDepth;
 

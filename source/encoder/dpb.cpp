@@ -32,6 +32,26 @@
 
 using namespace X265_NS;
 
+static bool isLtrSegmentExperimentEnabled(const x265_param* param)
+{
+    return param->ltrUseInterval > 0 && param->idrSegmentInterval > 0;
+}
+
+static int getLtrSegmentRootPoc(int pocCurr, const x265_param* param)
+{
+    return (pocCurr / param->idrSegmentInterval) * param->idrSegmentInterval;
+}
+
+static int getLtrSegmentExpectedRefPoc(int pocCurr, const x265_param* param)
+{
+    int rootPoc = getLtrSegmentRootPoc(pocCurr, param);
+
+    if ((pocCurr % param->ltrUseInterval) == 0)
+        return rootPoc;
+
+    return pocCurr - 1;
+}
+
 DPB::~DPB()
 {
     while (!m_freeList.empty())
@@ -125,6 +145,7 @@ void DPB::recycleUnreferenced()
 
 void DPB::prepareEncode(Frame *newFrame)
 {
+    x265_param* param = newFrame->m_param;
     Slice* slice = newFrame->m_encData->m_slice;
     slice->m_poc = newFrame->m_poc;
     slice->m_fieldNum = newFrame->m_fieldNum;
@@ -171,17 +192,151 @@ void DPB::prepareEncode(Frame *newFrame)
     // Do decoding refresh marking if any
     decodingRefreshMarking(pocCurr, slice->m_nalUnitType);
 
-    computeRPS(pocCurr, slice->isIRAP(), &slice->m_rps, slice->m_sps->maxDecPicBuffering);
+    bool bLtrSegmentExperiment = isLtrSegmentExperimentEnabled(param);
+    int rootPoc = -1;
+    int expectedRefPoc = -1;
+
+    if (bLtrSegmentExperiment)
+    {
+        rootPoc = getLtrSegmentRootPoc(pocCurr, param);
+        slice->m_rps = RPS();
+
+        if (slice->isIRAP())
+        {
+            slice->m_rps.numberOfPictures = 0;
+            slice->m_rps.numberOfNegativePictures = 0;
+            slice->m_rps.numberOfPositivePictures = 0;
+        }
+        else
+        {
+            expectedRefPoc = getLtrSegmentExpectedRefPoc(pocCurr, param);
+            slice->m_rps.numberOfPictures = 1;
+            slice->m_rps.numberOfNegativePictures = 1;
+            slice->m_rps.numberOfPositivePictures = 0;
+            slice->m_rps.deltaPOC[0] = expectedRefPoc - pocCurr;
+            slice->m_rps.poc[0] = expectedRefPoc;
+            slice->m_rps.bUsed[0] = true;
+        }
+    }
+    else if (param->bSingleRefIDR0 && pocCurr > 0)
+    {
+        slice->m_rps = RPS();
+        slice->m_rps.numberOfPictures = 1;
+        slice->m_rps.numberOfNegativePictures = 1;
+        slice->m_rps.numberOfPositivePictures = 0;
+        slice->m_rps.deltaPOC[0] = -pocCurr;
+        slice->m_rps.poc[0] = 0;
+        slice->m_rps.bUsed[0] = true;
+    }
+    else
+    {
+        computeRPS(pocCurr, slice->isIRAP(), &slice->m_rps, slice->m_sps->maxDecPicBuffering);
+    }
 
     // Mark pictures in m_piclist as unreferenced if they are not included in RPS
     applyReferencePictureSet(&slice->m_rps, pocCurr);
 
-    if (slice->m_sliceType != I_SLICE)
+    if (bLtrSegmentExperiment && !slice->isIRAP())
+    {
+        Frame* iterFrame = m_picList.first();
+        while (iterFrame)
+        {
+            if (iterFrame->m_poc == rootPoc)
+            {
+                iterFrame->m_encData->m_bHasReferences = true;
+                break;
+            }
+            iterFrame = iterFrame->m_next;
+        }
+    }
+
+    if (bLtrSegmentExperiment)
+    {
+        slice->m_numRefIdx[0] = slice->isIRAP() ? 0 : 1;
+        slice->m_numRefIdx[1] = 0;
+    }
+    else if (slice->m_sliceType != I_SLICE)
         slice->m_numRefIdx[0] = x265_clip3(1, newFrame->m_param->maxNumReferences, slice->m_rps.numberOfNegativePictures);
     else
         slice->m_numRefIdx[0] = X265_MIN(newFrame->m_param->maxNumReferences, slice->m_rps.numberOfNegativePictures); // Ensuring L0 contains just the -ve POC
-    slice->m_numRefIdx[1] = X265_MIN(newFrame->m_param->bBPyramid ? 2 : 1, slice->m_rps.numberOfPositivePictures);
+    if (!bLtrSegmentExperiment)
+        slice->m_numRefIdx[1] = X265_MIN(newFrame->m_param->bBPyramid ? 2 : 1, slice->m_rps.numberOfPositivePictures);
+
     slice->setRefPicList(m_picList);
+
+    if (bLtrSegmentExperiment)
+    {
+        char l0List[128];
+        int offset = 0;
+        l0List[0] = '\0';
+
+        for (int ref = 0; ref < slice->m_numRefIdx[0] && offset < (int)sizeof(l0List); ref++)
+        {
+            if (ref)
+                offset += snprintf(l0List + offset, sizeof(l0List) - offset, ",");
+
+            if (offset >= (int)sizeof(l0List))
+                break;
+
+            if (slice->m_refFrameList[0][ref])
+                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "%d", slice->m_refFrameList[0][ref]->m_poc);
+            else
+                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "null");
+        }
+
+        if (offset < 0 || offset >= (int)sizeof(l0List))
+            l0List[sizeof(l0List) - 1] = '\0';
+
+        fprintf(stderr, "ltr-use verify: poc=%d type=%d ltrUseInterval=%d idrInterval=%d rootPoc=%d expectedRef=%d numL0=%d L0=[%s]\n",
+                slice->m_poc, slice->m_sliceType, param->ltrUseInterval, param->idrSegmentInterval,
+                rootPoc, expectedRefPoc, slice->m_numRefIdx[0], l0List);
+
+        if (slice->isIRAP())
+        {
+            X265_CHECK(slice->m_poc == 0 || (slice->m_poc % param->idrSegmentInterval) == 0,
+                       "ltr-use: IDR POC must align to idrSegmentInterval\n");
+            X265_CHECK(slice->m_numRefIdx[0] == 0, "ltr-use: IDR must not use L0 references\n");
+        }
+        else
+        {
+            X265_CHECK(slice->m_sliceType == P_SLICE, "ltr-use: non-IDR frame must be P slice\n");
+            X265_CHECK(slice->m_numRefIdx[0] == 1, "ltr-use: P frame L0 ref count must be 1\n");
+            X265_CHECK(slice->m_refFrameList[0][0] != NULL, "ltr-use: missing expected L0 reference\n");
+            X265_CHECK(slice->m_refFrameList[0][0]->m_poc == expectedRefPoc, "ltr-use: L0 reference POC mismatch\n");
+        }
+    }
+
+    if (param->bSingleRefIDR0 && slice->m_poc > 0)
+    {
+        char l0List[128];
+        int offset = 0;
+        l0List[0] = '\0';
+
+        for (int ref = 0; ref < slice->m_numRefIdx[0] && offset < (int)sizeof(l0List); ref++)
+        {
+            if (ref)
+                offset += snprintf(l0List + offset, sizeof(l0List) - offset, ",");
+
+            if (offset >= (int)sizeof(l0List))
+                break;
+
+            if (slice->m_refFrameList[0][ref])
+                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "%d", slice->m_refFrameList[0][ref]->m_poc);
+            else
+                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "null");
+        }
+
+        if (offset < 0 || offset >= (int)sizeof(l0List))
+            l0List[sizeof(l0List) - 1] = '\0';
+
+        fprintf(stderr, "single-ref-idr0 verify: poc=%d type=%d numL0=%d L0=[%s]\n",
+                slice->m_poc, slice->m_sliceType, slice->m_numRefIdx[0], l0List);
+
+        X265_CHECK(slice->m_sliceType == P_SLICE, "single-ref-idr0: non-P frame after POC 0\n");
+        X265_CHECK(slice->m_numRefIdx[0] == 1, "single-ref-idr0: L0 ref count must be 1\n");
+        X265_CHECK(slice->m_refFrameList[0][0] != NULL, "single-ref-idr0: missing L0 ref\n");
+        X265_CHECK(slice->m_refFrameList[0][0]->m_poc == 0, "single-ref-idr0: L0 ref must be POC 0\n");
+    }
 
     X265_CHECK(slice->m_sliceType != B_SLICE || slice->m_numRefIdx[1], "B slice without L1 references (non-fatal)\n");
 

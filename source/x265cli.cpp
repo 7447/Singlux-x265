@@ -183,6 +183,10 @@ namespace X265_NS {
         H1("   --qp-delta-nonref <0..10>     QP offset to increment with base QP for non-referenced inter-frames. Default %f\n", param->nonRefQpDelta);
         H0("   --radl <integer>              Number of RADL pictures allowed in front of IDR. Default %d\n", param->radl);
         H0("   --intra-refresh               Use Periodic Intra Refresh instead of IDR frames\n");
+        H0("   --[no-]single-ref-idr0        [Experimental] All P-frames reference only the first IDR (POC 0).\n");
+        H0("   --single-ref-poc-lsb-bits <N> [Experimental] Force log2_max_pic_order_cnt_lsb when single-ref-idr0 is enabled.\n");
+        H0("   --ltr-use-interval <N>        [Experimental] Every N frames, reference the current root LTR/IDR.\n");
+        H0("   --idr-segment-interval <M>    [Experimental] Insert an IDR/root reference every M frames.\n");
         H0("   --rc-lookahead <integer>      Number of frames for frame-type lookahead (determines encoder latency) Default %d\n", param->lookaheadDepth);
         H1("   --lookahead-slices <0..16>    Number of slices to use per lookahead cost estimate. Default %d\n", param->lookaheadSlices);
         H0("   --lookahead-threads <integer> Number of threads to be dedicated to perform lookahead only. Default %d\n", param->lookaheadThreads);

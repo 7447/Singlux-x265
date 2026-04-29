@@ -1274,6 +1274,19 @@ void Lookahead::getEstimatedPictureCost(Frame *curFrame)
     int l0poc = slice->m_rps.numberOfNegativePictures ? slice->m_refPOCList[0][0] : -1;
     int l1poc = slice->m_refPOCList[1][0];
 
+    if ((m_param->bSingleRefIDR0 || (m_param->ltrUseInterval > 0 && m_param->idrSegmentInterval > 0)) &&
+        slice->m_sliceType == P_SLICE)
+    {
+        int costIdx = curFrame->m_lowres.costEst[1][0] > 0 ? 1 : 0;
+
+        if (m_param->rc.aqMode && curFrame->m_lowres.costEstAq[costIdx][0] > 0)
+            curFrame->m_lowres.satdCost = curFrame->m_lowres.costEstAq[costIdx][0];
+        else
+            curFrame->m_lowres.satdCost = curFrame->m_lowres.costEst[costIdx][0];
+
+        return;
+    }
+
     switch (slice->m_sliceType)
     {
     case I_SLICE:
@@ -1498,7 +1511,9 @@ void Lookahead::slicetypeDecide()
     }
 
     if (m_lastNonB &&
-        ((m_param->bFrameAdaptive && m_param->bframes) ||
+        (m_param->bSingleRefIDR0 ||
+         (m_param->ltrUseInterval > 0 && m_param->idrSegmentInterval > 0) ||
+         (m_param->bFrameAdaptive && m_param->bframes) ||
          m_param->rc.cuTree || m_param->scenecutThreshold || m_param->bHistBasedSceneCut ||
          (m_param->lookaheadDepth && m_param->rc.vbvBufferSize)))
     {
@@ -1519,12 +1534,44 @@ void Lookahead::slicetypeDecide()
     }
 
     int bframes, brefs;
-    if (!m_param->analysisLoad || m_param->bAnalysisType == HEVC_INFO)
+    if (m_param->ltrUseInterval > 0 && m_param->idrSegmentInterval > 0)
+    {
+        Lowres& frm = list[0]->m_lowres;
+        bool isIDR = (frm.frameNum == 0) || ((frm.frameNum % m_param->idrSegmentInterval) == 0);
+
+        frm.sliceType = isIDR ? X265_TYPE_IDR : X265_TYPE_P;
+        frm.bKeyframe = isIDR;
+        if (isIDR)
+            m_lastKeyframe = frm.frameNum;
+
+        bframes = 0;
+        brefs = 0;
+    }
+    else if (!m_param->analysisLoad || m_param->bAnalysisType == HEVC_INFO)
     {
         bool isClosedGopRadl = m_param->radl && (m_param->keyframeMax != m_param->keyframeMin);
         for (bframes = 0, brefs = 0;; bframes++)
         {
             Lowres& frm = list[bframes]->m_lowres;
+
+            if (m_param->bSingleRefIDR0)
+            {
+                if (list[0]->m_lowres.frameNum == 0)
+                {
+                    list[0]->m_lowres.sliceType = X265_TYPE_IDR;
+                    list[0]->m_lowres.bKeyframe = true;
+                    m_lastKeyframe = 0;
+                }
+                else
+                {
+                    list[0]->m_lowres.sliceType = X265_TYPE_P;
+                    list[0]->m_lowres.bKeyframe = false;
+                }
+
+                bframes = 0;
+                brefs = 0;
+                break;
+            }
 
             if (frm.sliceType == X265_TYPE_BREF && !m_param->bBPyramid && brefs == m_param->bBPyramid)
             {

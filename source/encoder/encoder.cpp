@@ -3392,6 +3392,12 @@ void Encoder::initSPS(SPS *sps)
     if (sps->log2MaxPocLsb != m_param->log2MaxPocLsb)
         x265_log(m_param, X265_LOG_WARNING, "Reset log2MaxPocLsb to %d to account for all POC values\n", sps->log2MaxPocLsb);
 
+    if (m_param->bSingleRefIDR0 && m_param->singleRefPocLsbBits > 0 && m_param->logLevel >= X265_LOG_FULL)
+    {
+        x265_log(m_param, X265_LOG_INFO, "SPS log2_max_pic_order_cnt_lsb=%d\n", sps->log2MaxPocLsb);
+        x265_log(m_param, X265_LOG_INFO, "MaxPicOrderCntLsb=%d\n", 1 << sps->log2MaxPocLsb);
+    }
+
     VUI& vui = sps->vuiParameters;
     vui.aspectRatioInfoPresentFlag = !!m_param->vui.aspectRatioIdc;
     vui.aspectRatioIdc = m_param->vui.aspectRatioIdc;
