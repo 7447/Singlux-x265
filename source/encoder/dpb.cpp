@@ -32,24 +32,114 @@
 
 using namespace X265_NS;
 
-static bool isLtrSegmentExperimentEnabled(const x265_param* param)
+static bool isLtrExperimentEnabled(const x265_param* param)
 {
-    return param->ltrUseInterval > 0 && param->idrSegmentInterval > 0;
+    return param->ltrUseInterval > 0;
 }
 
-static int getLtrSegmentRootPoc(int pocCurr, const x265_param* param)
+static bool isKpRefExperimentEnabled(const x265_param* param)
 {
-    return (pocCurr / param->idrSegmentInterval) * param->idrSegmentInterval;
+    return param->kpRefInterval > 0;
 }
 
-static int getLtrSegmentExpectedRefPoc(int pocCurr, const x265_param* param)
+static int getLtrExpectedRefPoc(int pocCurr, int lastIDR, const x265_param* param)
 {
-    int rootPoc = getLtrSegmentRootPoc(pocCurr, param);
+    int rootPoc = lastIDR;
+    int deltaFromRoot = pocCurr - rootPoc;
 
-    if ((pocCurr % param->ltrUseInterval) == 0)
+    if (deltaFromRoot > 0 && (deltaFromRoot % param->ltrUseInterval) == 0)
         return rootPoc;
 
     return pocCurr - 1;
+}
+
+static int getKpRefAnchorPoc(int pocCurr, int lastIDR, const x265_param* param)
+{
+    if (pocCurr <= lastIDR)
+        return lastIDR;
+
+    int deltaFromIDR = pocCurr - lastIDR;
+    return lastIDR + (deltaFromIDR / param->kpRefInterval) * param->kpRefInterval;
+}
+
+static int getKpRefExpectedRefPoc(int pocCurr, int lastIDR, const x265_param* param)
+{
+    int anchorPoc = getKpRefAnchorPoc(pocCurr, lastIDR, param);
+
+    if (pocCurr == anchorPoc)
+        return lastIDR;
+
+    return pocCurr - 1;
+}
+
+static void fillSingleRefRps(RPS& rps, int pocCurr, int expectedRefPoc, int retainedRefPoc)
+{
+    rps = RPS();
+    int numNegativePictures = 0;
+    int numPositivePictures = 0;
+
+    if (expectedRefPoc >= 0)
+    {
+        rps.poc[rps.numberOfPictures] = expectedRefPoc;
+        rps.deltaPOC[rps.numberOfPictures] = expectedRefPoc - pocCurr;
+        rps.bUsed[rps.numberOfPictures] = true;
+        if (rps.deltaPOC[rps.numberOfPictures] < 0)
+            numNegativePictures++;
+        else if (rps.deltaPOC[rps.numberOfPictures] > 0)
+            numPositivePictures++;
+        rps.numberOfPictures++;
+    }
+
+    if (retainedRefPoc >= 0 && retainedRefPoc != expectedRefPoc)
+    {
+        rps.poc[rps.numberOfPictures] = retainedRefPoc;
+        rps.deltaPOC[rps.numberOfPictures] = retainedRefPoc - pocCurr;
+        rps.bUsed[rps.numberOfPictures] = false;
+        if (rps.deltaPOC[rps.numberOfPictures] < 0)
+            numNegativePictures++;
+        else if (rps.deltaPOC[rps.numberOfPictures] > 0)
+            numPositivePictures++;
+        rps.numberOfPictures++;
+    }
+
+    rps.numberOfNegativePictures = numNegativePictures;
+    rps.numberOfPositivePictures = numPositivePictures;
+
+    rps.sortDeltaPOC();
+}
+
+static void fillSingleRefLtrRps(RPS& rps, int pocCurr, int expectedRefPoc, int retainedLongTermPoc)
+{
+    rps = RPS();
+    int numNegativePictures = 0;
+    int numPositivePictures = 0;
+
+    if (expectedRefPoc >= 0 && expectedRefPoc != retainedLongTermPoc)
+    {
+        rps.poc[rps.numberOfPictures] = expectedRefPoc;
+        rps.deltaPOC[rps.numberOfPictures] = expectedRefPoc - pocCurr;
+        rps.bUsed[rps.numberOfPictures] = true;
+        if (rps.deltaPOC[rps.numberOfPictures] < 0)
+            numNegativePictures++;
+        else if (rps.deltaPOC[rps.numberOfPictures] > 0)
+            numPositivePictures++;
+        rps.numberOfPictures++;
+    }
+
+    if (retainedLongTermPoc >= 0)
+    {
+        rps.poc[rps.numberOfPictures] = retainedLongTermPoc;
+        rps.deltaPOC[rps.numberOfPictures] = retainedLongTermPoc - pocCurr;
+        rps.bUsed[rps.numberOfPictures] = expectedRefPoc == retainedLongTermPoc;
+        rps.bLongTerm[rps.numberOfPictures] = true;
+        rps.numberOfPictures++;
+        rps.numberOfLongTermPictures++;
+    }
+
+    rps.numberOfNegativePictures = numNegativePictures;
+    rps.numberOfPositivePictures = numPositivePictures;
+
+    rps.sortDeltaPOC();
 }
 
 DPB::~DPB()
@@ -192,13 +282,15 @@ void DPB::prepareEncode(Frame *newFrame)
     // Do decoding refresh marking if any
     decodingRefreshMarking(pocCurr, slice->m_nalUnitType);
 
-    bool bLtrSegmentExperiment = isLtrSegmentExperimentEnabled(param);
+    bool bLtrSegmentExperiment = isLtrExperimentEnabled(param);
+    bool bKpRefExperiment = isKpRefExperimentEnabled(param);
     int rootPoc = -1;
+    int anchorPoc = -1;
     int expectedRefPoc = -1;
 
     if (bLtrSegmentExperiment)
     {
-        rootPoc = getLtrSegmentRootPoc(pocCurr, param);
+        rootPoc = slice->m_lastIDR;
         slice->m_rps = RPS();
 
         if (slice->isIRAP())
@@ -209,13 +301,26 @@ void DPB::prepareEncode(Frame *newFrame)
         }
         else
         {
-            expectedRefPoc = getLtrSegmentExpectedRefPoc(pocCurr, param);
-            slice->m_rps.numberOfPictures = 1;
-            slice->m_rps.numberOfNegativePictures = 1;
+            expectedRefPoc = getLtrExpectedRefPoc(pocCurr, slice->m_lastIDR, param);
+            fillSingleRefLtrRps(slice->m_rps, pocCurr, expectedRefPoc, rootPoc);
+        }
+    }
+    else if (bKpRefExperiment)
+    {
+        anchorPoc = getKpRefAnchorPoc(pocCurr, slice->m_lastIDR, param);
+        rootPoc = slice->m_lastIDR;
+        slice->m_rps = RPS();
+
+        if (slice->isIRAP())
+        {
+            slice->m_rps.numberOfPictures = 0;
+            slice->m_rps.numberOfNegativePictures = 0;
             slice->m_rps.numberOfPositivePictures = 0;
-            slice->m_rps.deltaPOC[0] = expectedRefPoc - pocCurr;
-            slice->m_rps.poc[0] = expectedRefPoc;
-            slice->m_rps.bUsed[0] = true;
+        }
+        else
+        {
+            expectedRefPoc = getKpRefExpectedRefPoc(pocCurr, slice->m_lastIDR, param);
+            fillSingleRefRps(slice->m_rps, pocCurr, expectedRefPoc, rootPoc);
         }
     }
     else if (param->bSingleRefIDR0 && pocCurr > 0)
@@ -236,7 +341,7 @@ void DPB::prepareEncode(Frame *newFrame)
     // Mark pictures in m_piclist as unreferenced if they are not included in RPS
     applyReferencePictureSet(&slice->m_rps, pocCurr);
 
-    if (bLtrSegmentExperiment && !slice->isIRAP())
+    if ((bLtrSegmentExperiment || bKpRefExperiment) && !slice->isIRAP())
     {
         Frame* iterFrame = m_picList.first();
         while (iterFrame)
@@ -250,7 +355,7 @@ void DPB::prepareEncode(Frame *newFrame)
         }
     }
 
-    if (bLtrSegmentExperiment)
+    if (bLtrSegmentExperiment || bKpRefExperiment)
     {
         slice->m_numRefIdx[0] = slice->isIRAP() ? 0 : 1;
         slice->m_numRefIdx[1] = 0;
@@ -266,35 +371,8 @@ void DPB::prepareEncode(Frame *newFrame)
 
     if (bLtrSegmentExperiment)
     {
-        char l0List[128];
-        int offset = 0;
-        l0List[0] = '\0';
-
-        for (int ref = 0; ref < slice->m_numRefIdx[0] && offset < (int)sizeof(l0List); ref++)
-        {
-            if (ref)
-                offset += snprintf(l0List + offset, sizeof(l0List) - offset, ",");
-
-            if (offset >= (int)sizeof(l0List))
-                break;
-
-            if (slice->m_refFrameList[0][ref])
-                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "%d", slice->m_refFrameList[0][ref]->m_poc);
-            else
-                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "null");
-        }
-
-        if (offset < 0 || offset >= (int)sizeof(l0List))
-            l0List[sizeof(l0List) - 1] = '\0';
-
-        fprintf(stderr, "ltr-use verify: poc=%d type=%d ltrUseInterval=%d idrInterval=%d rootPoc=%d expectedRef=%d numL0=%d L0=[%s]\n",
-                slice->m_poc, slice->m_sliceType, param->ltrUseInterval, param->idrSegmentInterval,
-                rootPoc, expectedRefPoc, slice->m_numRefIdx[0], l0List);
-
         if (slice->isIRAP())
         {
-            X265_CHECK(slice->m_poc == 0 || (slice->m_poc % param->idrSegmentInterval) == 0,
-                       "ltr-use: IDR POC must align to idrSegmentInterval\n");
             X265_CHECK(slice->m_numRefIdx[0] == 0, "ltr-use: IDR must not use L0 references\n");
         }
         else
@@ -306,32 +384,23 @@ void DPB::prepareEncode(Frame *newFrame)
         }
     }
 
+    if (bKpRefExperiment)
+    {
+        if (slice->isIRAP())
+        {
+            X265_CHECK(slice->m_numRefIdx[0] == 0, "kp-ref: IDR must not use L0 references\n");
+        }
+        else
+        {
+            X265_CHECK(slice->m_sliceType == P_SLICE, "kp-ref: non-IDR frame must be P slice\n");
+            X265_CHECK(slice->m_numRefIdx[0] == 1, "kp-ref: P frame L0 ref count must be 1\n");
+            X265_CHECK(slice->m_refFrameList[0][0] != NULL, "kp-ref: missing expected L0 reference\n");
+            X265_CHECK(slice->m_refFrameList[0][0]->m_poc == expectedRefPoc, "kp-ref: L0 reference POC mismatch\n");
+        }
+    }
+
     if (param->bSingleRefIDR0 && slice->m_poc > 0)
     {
-        char l0List[128];
-        int offset = 0;
-        l0List[0] = '\0';
-
-        for (int ref = 0; ref < slice->m_numRefIdx[0] && offset < (int)sizeof(l0List); ref++)
-        {
-            if (ref)
-                offset += snprintf(l0List + offset, sizeof(l0List) - offset, ",");
-
-            if (offset >= (int)sizeof(l0List))
-                break;
-
-            if (slice->m_refFrameList[0][ref])
-                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "%d", slice->m_refFrameList[0][ref]->m_poc);
-            else
-                offset += snprintf(l0List + offset, sizeof(l0List) - offset, "null");
-        }
-
-        if (offset < 0 || offset >= (int)sizeof(l0List))
-            l0List[sizeof(l0List) - 1] = '\0';
-
-        fprintf(stderr, "single-ref-idr0 verify: poc=%d type=%d numL0=%d L0=[%s]\n",
-                slice->m_poc, slice->m_sliceType, slice->m_numRefIdx[0], l0List);
-
         X265_CHECK(slice->m_sliceType == P_SLICE, "single-ref-idr0: non-P frame after POC 0\n");
         X265_CHECK(slice->m_numRefIdx[0] == 1, "single-ref-idr0: L0 ref count must be 1\n");
         X265_CHECK(slice->m_refFrameList[0][0] != NULL, "single-ref-idr0: missing L0 ref\n");
@@ -462,7 +531,8 @@ void DPB::applyReferencePictureSet(RPS *rps, int curPoc)
             // loop through all pictures in the Reference Picture Set
             // to see if the picture should be kept as reference picture
             bool referenced = false;
-            for (int i = 0; i < rps->numberOfPositivePictures + rps->numberOfNegativePictures; i++)
+            int numShortTermPictures = rps->numberOfPositivePictures + rps->numberOfNegativePictures;
+            for (int i = 0; i < numShortTermPictures; i++)
             {
                 if (iterFrame->m_poc == curPoc + rps->deltaPOC[i])
                 {
@@ -470,6 +540,16 @@ void DPB::applyReferencePictureSet(RPS *rps, int curPoc)
                     break;
                 }
             }
+
+            for (int i = numShortTermPictures; !referenced && i < numShortTermPictures + rps->numberOfLongTermPictures; i++)
+            {
+                if (iterFrame->m_poc == rps->poc[i])
+                {
+                    referenced = true;
+                    break;
+                }
+            }
+
             if (!referenced)
                 iterFrame->m_encData->m_bHasReferences = false;
         }

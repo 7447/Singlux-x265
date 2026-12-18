@@ -1274,7 +1274,7 @@ void Lookahead::getEstimatedPictureCost(Frame *curFrame)
     int l0poc = slice->m_rps.numberOfNegativePictures ? slice->m_refPOCList[0][0] : -1;
     int l1poc = slice->m_refPOCList[1][0];
 
-    if ((m_param->bSingleRefIDR0 || (m_param->ltrUseInterval > 0 && m_param->idrSegmentInterval > 0)) &&
+    if ((m_param->bSingleRefIDR0 || m_param->ltrUseInterval > 0) &&
         slice->m_sliceType == P_SLICE)
     {
         int costIdx = curFrame->m_lowres.costEst[1][0] > 0 ? 1 : 0;
@@ -1512,7 +1512,7 @@ void Lookahead::slicetypeDecide()
 
     if (m_lastNonB &&
         (m_param->bSingleRefIDR0 ||
-         (m_param->ltrUseInterval > 0 && m_param->idrSegmentInterval > 0) ||
+         (m_param->ltrUseInterval > 0) ||
          (m_param->bFrameAdaptive && m_param->bframes) ||
          m_param->rc.cuTree || m_param->scenecutThreshold || m_param->bHistBasedSceneCut ||
          (m_param->lookaheadDepth && m_param->rc.vbvBufferSize)))
@@ -1534,20 +1534,7 @@ void Lookahead::slicetypeDecide()
     }
 
     int bframes, brefs;
-    if (m_param->ltrUseInterval > 0 && m_param->idrSegmentInterval > 0)
-    {
-        Lowres& frm = list[0]->m_lowres;
-        bool isIDR = (frm.frameNum == 0) || ((frm.frameNum % m_param->idrSegmentInterval) == 0);
-
-        frm.sliceType = isIDR ? X265_TYPE_IDR : X265_TYPE_P;
-        frm.bKeyframe = isIDR;
-        if (isIDR)
-            m_lastKeyframe = frm.frameNum;
-
-        bframes = 0;
-        brefs = 0;
-    }
-    else if (!m_param->analysisLoad || m_param->bAnalysisType == HEVC_INFO)
+    if (!m_param->analysisLoad || m_param->bAnalysisType == HEVC_INFO)
     {
         bool isClosedGopRadl = m_param->radl && (m_param->keyframeMax != m_param->keyframeMin);
         for (bframes = 0, brefs = 0;; bframes++)
@@ -2362,7 +2349,11 @@ bool Lookahead::scenecut(Lowres **frames, int p0, int p1, bool bRealScenecut, in
        case do not return a true scenecut for this frame */
 
     if (!frames[p1]->bScenecut)
+    {
+        if ((m_param->kpRefInterval > 0 || m_param->ltrUseInterval > 0) && !m_param->bHistBasedSceneCut)
+            return scenecutInternal(frames, p0, p1, bRealScenecut);
         return false;
+    }
     /* Check only scene transitions if max threshold */
     if (m_param->bHistBasedSceneCut && frames[p1]->m_bIsMaxThres)
         return frames[p1]->bScenecut;
@@ -2378,7 +2369,16 @@ bool Lookahead::scenecutInternal(Lowres **frames, int p0, int p1, bool bRealScen
     estGroup.singleCost(p0, p1, p1);
     int64_t icost = frame->costEst[0][0];
     int64_t pcost = frame->costEst[p1 - p0][0];
-    int gopSize = (frame->frameNum - m_lastKeyframe) % m_param->keyframeMax;
+    int gopDistance = frame->frameNum - m_lastKeyframe;
+    int scenecutKeyframeMin = m_param->keyframeMin;
+    int scenecutKeyframeMax = m_param->keyframeMax;
+    int gopSize = gopDistance % m_param->keyframeMax;
+    if (m_param->kpRefInterval > 0 && m_param->kpRefScenecutKeyframeMax > 0)
+    {
+        scenecutKeyframeMin = m_param->kpRefScenecutKeyframeMin;
+        scenecutKeyframeMax = m_param->kpRefScenecutKeyframeMax;
+        gopSize = X265_MIN(gopDistance, scenecutKeyframeMax);
+    }
     float threshMax = (float)(m_param->scenecutThreshold / 100.0);
     /* magic numbers pulled out of thin air */
     float threshMin = (float)(threshMax * 0.25);
@@ -2397,18 +2397,19 @@ bool Lookahead::scenecutInternal(Lowres **frames, int p0, int p1, bool bRealScen
     }
     else if (bRealScenecut)
     {
-        if (m_param->keyframeMin == m_param->keyframeMax)
+        if (scenecutKeyframeMin == scenecutKeyframeMax)
             threshMin = threshMax;
-        if (gopSize <= m_param->keyframeMin / 4 || m_param->bIntraRefresh)
+        if (gopSize <= scenecutKeyframeMin / 4 || m_param->bIntraRefresh)
             bias = threshMin / 4;
-        else if (gopSize <= m_param->keyframeMin)
-            bias = threshMin * gopSize / m_param->keyframeMin;
+        else if (gopSize <= scenecutKeyframeMin)
+            bias = threshMin * gopSize / scenecutKeyframeMin;
         else
         {
+            int scenecutWindow = X265_MAX(1, scenecutKeyframeMax - scenecutKeyframeMin);
             bias = threshMin
                 + (threshMax - threshMin)
-                * (gopSize - m_param->keyframeMin)
-                / (m_param->keyframeMax - m_param->keyframeMin);
+                * (gopSize - scenecutKeyframeMin)
+                / scenecutWindow;
         }
     }
     bool res = pcost >= (1.0 - bias) * icost;

@@ -161,6 +161,7 @@ static const struct option long_options[] =
     { "single-ref-poc-lsb-bits", required_argument, NULL, 0 },
     { "ltr-use-interval", required_argument, NULL, 0 },
     { "idr-segment-interval", required_argument, NULL, 0 },
+    { "kp-ref-interval", required_argument, NULL, 0 },
     { "rc-lookahead",   required_argument, NULL, 0 },
     { "lookahead-slices", required_argument, NULL, 0 },
     { "lookahead-threads", required_argument, NULL, 0 },

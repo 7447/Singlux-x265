@@ -335,7 +335,7 @@ void Encoder::create()
     else if (!m_param->scalingLists || !strcmp(m_param->scalingLists, "off"))
         m_scalingList.m_bEnabled = false;
     else if (!strcmp(m_param->scalingLists, "default"))
-        m_scalingList.setDefaultScalingList();
+        m_scalingList.setDefaultScalingList(true);
     else if (m_scalingList.parseScalingList(m_param->scalingLists))
         m_aborted = true;
     int pools = m_numPools;
@@ -3381,6 +3381,7 @@ void Encoder::initSPS(SPS *sps)
     sps->maxLatencyIncrease = m_vps.maxLatencyIncrease = m_param->bframes;
 
     sps->bUseStrongIntraSmoothing = m_param->bEnableStrongIntraSmoothing;
+    sps->bLongTermRefsPresent = m_param->ltrUseInterval > 0;
     sps->bTemporalMVPEnabled = m_param->bEnableTemporalMvp;
     sps->bEmitVUITimingInfo = m_param->bEmitVUITimingInfo;
     sps->bEmitVUIHRDInfo = m_param->bEmitVUIHRDInfo;
@@ -3392,7 +3393,7 @@ void Encoder::initSPS(SPS *sps)
     if (sps->log2MaxPocLsb != m_param->log2MaxPocLsb)
         x265_log(m_param, X265_LOG_WARNING, "Reset log2MaxPocLsb to %d to account for all POC values\n", sps->log2MaxPocLsb);
 
-    if (m_param->bSingleRefIDR0 && m_param->singleRefPocLsbBits > 0 && m_param->logLevel >= X265_LOG_FULL)
+    if ((m_param->bSingleRefIDR0 || m_param->kpRefInterval > 0 || m_param->ltrUseInterval > 0) && m_param->singleRefPocLsbBits > 0 && m_param->logLevel >= X265_LOG_FULL)
     {
         x265_log(m_param, X265_LOG_INFO, "SPS log2_max_pic_order_cnt_lsb=%d\n", sps->log2MaxPocLsb);
         x265_log(m_param, X265_LOG_INFO, "MaxPicOrderCntLsb=%d\n", 1 << sps->log2MaxPocLsb);

@@ -316,7 +316,9 @@ void Entropy::codeSPS(const SPS& sps, const ScalingList& scalingList, const Prof
     WRITE_UVLC(sps.spsrpsNum, "num_short_term_ref_pic_sets");
     for (int i = 0; i < sps.spsrpsNum; i++)
         codeShortTermRefPicSet(sps.spsrps[i], i);
-    WRITE_FLAG(0, "long_term_ref_pics_present_flag");
+    WRITE_FLAG(sps.bLongTermRefsPresent, "long_term_ref_pics_present_flag");
+    if (sps.bLongTermRefsPresent)
+        WRITE_UVLC(0, "num_long_term_ref_pics_sps");
 
     WRITE_FLAG(sps.bTemporalMVPEnabled, "sps_temporal_mvp_enable_flag");
     WRITE_FLAG(sps.bUseStrongIntraSmoothing, "sps_strong_intra_smoothing_enable_flag");
@@ -635,6 +637,27 @@ void Entropy::codeSliceHeader(const Slice& slice, FrameData& encData, uint32_t s
 
             if (numBits > 0)
                 WRITE_CODE(slice.m_rpsIdx, numBits, "short_term_ref_pic_set_idx");
+        }
+
+        if (slice.m_sps->bLongTermRefsPresent)
+        {
+            const int numLongTermSps = 0;
+            int numShortTermPics = slice.m_rps.numberOfNegativePictures + slice.m_rps.numberOfPositivePictures;
+            int maxPicOrderCntLsb = 1 << slice.m_sps->log2MaxPocLsb;
+
+            if (numLongTermSps > 0)
+                WRITE_UVLC(numLongTermSps, "num_long_term_sps");
+            WRITE_UVLC(slice.m_rps.numberOfLongTermPictures, "num_long_term_pics");
+
+            for (int picIdx = 0; picIdx < slice.m_rps.numberOfLongTermPictures; picIdx++)
+            {
+                int rpsIdx = numShortTermPics + picIdx;
+                int pocLsbLt = (slice.m_rps.poc[rpsIdx] - slice.m_lastIDR + maxPicOrderCntLsb) % maxPicOrderCntLsb;
+
+                WRITE_CODE(pocLsbLt, slice.m_sps->log2MaxPocLsb, "poc_lsb_lt");
+                WRITE_FLAG(slice.m_rps.bUsed[rpsIdx], "used_by_curr_pic_lt_flag");
+                WRITE_FLAG(0, "delta_poc_msb_present_flag");
+            }
         }
 
         if (slice.m_sps->bTemporalMVPEnabled)

@@ -234,13 +234,40 @@ void ScalingList::processDefaultMarix(int sizeId, int listId)
     m_scalingListDC[sizeId][listId] = SCALING_LIST_DC;
 }
 
-void ScalingList::setDefaultScalingList()
+void ScalingList::setDefaultScalingList(bool singlux4x4)
 {
     for (int sizeId = 0; sizeId < NUM_SIZES; sizeId++)
         for (int listId = 0; listId < NUM_LISTS; listId++)
             processDefaultMarix(sizeId, listId);
+
+    if (singlux4x4)
+    {
+        for (int listId = 0; listId < NUM_LISTS; listId++)
+        {
+            const int32_t* src =
+                m_scalingListCoef[BLOCK_8x8][listId];
+
+            int32_t* dst =
+                m_scalingListCoef[BLOCK_4x4][listId];
+
+            for (int y = 0; y < 4; y++)
+            {
+                for (int x = 0; x < 4; x++)
+                {
+                    const int i = (y * 2) * 8 + x * 2;
+
+                    dst[y * 4 + x] =
+                        (src[i] +
+                         src[i + 1] +
+                         src[i + 8] +
+                         src[i + 9] + 2) >> 2;
+                }
+            }
+        }
+    }
+
     m_bEnabled = true;
-    m_bDataPresent = false;
+    m_bDataPresent = singlux4x4;
 }
 
 bool ScalingList::parseScalingList(const char* filename)

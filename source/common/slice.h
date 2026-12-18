@@ -47,19 +47,23 @@ struct RPS
     int  numberOfPictures;
     int  numberOfNegativePictures;
     int  numberOfPositivePictures;
+    int  numberOfLongTermPictures;
 
     int  poc[MAX_NUM_REF_PICS];
     int  deltaPOC[MAX_NUM_REF_PICS];
     bool bUsed[MAX_NUM_REF_PICS];
+    bool bLongTerm[MAX_NUM_REF_PICS];
 
     RPS()
         : numberOfPictures(0)
         , numberOfNegativePictures(0)
         , numberOfPositivePictures(0)
+        , numberOfLongTermPictures(0)
     {
         memset(deltaPOC, 0, sizeof(deltaPOC));
         memset(poc, 0, sizeof(poc));
         memset(bUsed, 0, sizeof(bUsed));
+        memset(bLongTerm, 0, sizeof(bLongTerm));
     }
 
     void sortDeltaPOC();
@@ -246,6 +250,7 @@ struct SPS
     bool     bUseSAO; // use param
     bool     bUseAMP; // use param
     bool     bUseStrongIntraSmoothing; // use param
+    bool     bLongTermRefsPresent;
     bool     bTemporalMVPEnabled;
     bool     bEmitVUITimingInfo;
     bool     bEmitVUIHRDInfo;

@@ -369,6 +369,9 @@ void x265_param_default(x265_param* param)
     param->singleRefPocLsbBits = 0;
     param->ltrUseInterval = 0;
     param->idrSegmentInterval = 0;
+    param->kpRefInterval = 0;
+    param->kpRefScenecutKeyframeMin = param->keyframeMin;
+    param->kpRefScenecutKeyframeMax = param->keyframeMax;
 
     /* SVT Hevc Encoder specific params */
     param->bEnableSvtHevc = 0;
@@ -395,36 +398,51 @@ static void applySingleRefIDR0(x265_param* param, int bval)
         param->rc.cuTree = 0;
         param->lookaheadDepth = 0;
     }
-
-    fprintf(stderr, "param_parse: single-ref-idr0=%d\n", param->bSingleRefIDR0);
 }
+
+static int isKpRefExperimentEnabled(const x265_param* param);
+static int isLtrExperimentEnabled(const x265_param* param);
 
 static void applySingleRefPocLsbBits(x265_param* param)
 {
-    if (param->bSingleRefIDR0 && param->singleRefPocLsbBits >= 4)
+    if ((param->bSingleRefIDR0 || isKpRefExperimentEnabled(param) || isLtrExperimentEnabled(param)) && param->singleRefPocLsbBits >= 4)
         param->log2MaxPocLsb = param->singleRefPocLsbBits;
 }
 
-static int isLtrUseSegmentExperimentEnabled(const x265_param* param)
+static int isKpRefExperimentEnabled(const x265_param* param)
 {
-    return param->ltrUseInterval > 0 && param->idrSegmentInterval > 0;
+    return param->kpRefInterval > 0;
 }
 
-static int isLtrUseSegmentOptionSet(const x265_param* param)
+static int isLtrExperimentEnabled(const x265_param* param)
 {
-    return param->ltrUseInterval > 0 || param->idrSegmentInterval > 0;
+    return param->ltrUseInterval > 0;
 }
 
 static void applyLtrSegmentExperiment(x265_param* param)
 {
-    if (!isLtrUseSegmentExperimentEnabled(param))
+    if (!isLtrExperimentEnabled(param))
         return;
 
     param->bframes = 0;
     param->bFrameAdaptive = 0;
     param->bBPyramid = 0;
-    param->scenecutThreshold = 0;
-    param->bHistBasedSceneCut = 0;
+    param->bOpenGOP = 0;
+    param->rc.cuTree = 0;
+    param->maxNumReferences = 1;
+    param->keyframeMax = INT_MAX / 2;
+    param->keyframeMin = 0;
+    param->log2MaxPocLsb = X265_MAX(param->log2MaxPocLsb, 16);
+}
+
+static void applyKpRefExperiment(x265_param* param)
+{
+    if (!isKpRefExperimentEnabled(param))
+        return;
+
+    param->bframes = 0;
+    param->bFrameAdaptive = 0;
+    param->bBPyramid = 0;
     param->bOpenGOP = 0;
     param->rc.cuTree = 0;
     param->maxNumReferences = 1;
@@ -904,7 +922,6 @@ int x265_param_parse(x265_param* p, const char* name, const char* value)
     if (!strcmp(name, "single-ref-poc-lsb-bits"))
     {
         p->singleRefPocLsbBits = atoi(value);
-        fprintf(stderr, "param_parse: single-ref-poc-lsb-bits=%d\n", p->singleRefPocLsbBits);
         goto parse_result;
     }
     if (!strcmp(name, "ltr-use-interval"))
@@ -915,6 +932,12 @@ int x265_param_parse(x265_param* p, const char* name, const char* value)
     if (!strcmp(name, "idr-segment-interval"))
     {
         p->idrSegmentInterval = atoi(value);
+        goto parse_result;
+    }
+    if (!strcmp(name, "kp-ref-interval"))
+    {
+        p->kpRefInterval = atoi(value);
+        fprintf(stderr, "param_parse: kp-ref-interval=%d\n", p->kpRefInterval);
         goto parse_result;
     }
 
@@ -1028,8 +1051,16 @@ int x265_param_parse(x265_param* p, const char* name, const char* value)
        }
     }
     OPT("temporal-layers") p->bEnableTemporalSubLayers = atobool(value);
-    OPT("keyint") p->keyframeMax = atoi(value);
-    OPT("min-keyint") p->keyframeMin = atoi(value);
+    OPT("keyint")
+    {
+        p->keyframeMax = atoi(value);
+        p->kpRefScenecutKeyframeMax = p->keyframeMax;
+    }
+    OPT("min-keyint")
+    {
+        p->keyframeMin = atoi(value);
+        p->kpRefScenecutKeyframeMin = p->keyframeMin;
+    }
     OPT("rc-lookahead") p->lookaheadDepth = atoi(value);
     OPT("bframes") p->bframes = atoi(value);
     OPT("bframe-bias") p->bFrameBias = atoi(value);
@@ -1468,6 +1499,7 @@ int x265_param_parse(x265_param* p, const char* name, const char* value)
 #undef atof
 
 parse_result:
+    applyKpRefExperiment(p);
     applyLtrSegmentExperiment(p);
     applySingleRefPocLsbBits(p);
     bError |= bValueWasNull && !bNameWasBool;
@@ -1609,29 +1641,33 @@ int x265_check_params(x265_param* param)
 {
 #define CHECK(expr, msg) check_failed |= _confirm(param, expr, msg)
     int check_failed = 0; /* abort if there is a fatal configuration problem */
-    fprintf(stderr, "param final: single-ref-idr0=%d\n", param->bSingleRefIDR0);
-    fprintf(stderr, "param final: single-ref-poc-lsb-bits=%d\n", param->singleRefPocLsbBits);
 
     if (param->singleRefPocLsbBits > 0)
     {
       CHECK(param->singleRefPocLsbBits < 4 || param->singleRefPocLsbBits > 16,
           "Supported range for --single-ref-poc-lsb-bits is 4 to 16");
-      CHECK(!param->bSingleRefIDR0,
-          "--single-ref-poc-lsb-bits requires --single-ref-idr0");
+      CHECK(!param->bSingleRefIDR0 && !isKpRefExperimentEnabled(param) && !isLtrExperimentEnabled(param),
+          "--single-ref-poc-lsb-bits requires --single-ref-idr0, --kp-ref-interval or --ltr-use-interval");
     }
 
-    if (isLtrUseSegmentOptionSet(param))
+    if (isLtrExperimentEnabled(param) || param->idrSegmentInterval > 0)
     {
       CHECK(param->ltrUseInterval <= 0,
           "--ltr-use-interval must be greater than 0 when LTR use experiment is enabled");
-      CHECK(param->idrSegmentInterval <= 0,
-          "--idr-segment-interval must be greater than 0 when LTR use experiment is enabled");
-      CHECK((param->ltrUseInterval > 0) != (param->idrSegmentInterval > 0),
-          "--ltr-use-interval and --idr-segment-interval must be set together");
-      CHECK(param->ltrUseInterval > 0 && param->idrSegmentInterval > 0 && (param->idrSegmentInterval % param->ltrUseInterval),
-          "--idr-segment-interval must be an integer multiple of --ltr-use-interval");
       CHECK(param->bSingleRefIDR0,
-          "--single-ref-idr0 is mutually exclusive with --ltr-use-interval/--idr-segment-interval");
+          "--single-ref-idr0 is mutually exclusive with --ltr-use-interval");
+    }
+
+    if (isKpRefExperimentEnabled(param))
+    {
+      CHECK(param->kpRefInterval <= 0,
+          "--kp-ref-interval must be greater than 0");
+      CHECK(param->bSingleRefIDR0,
+          "--kp-ref-interval is mutually exclusive with --single-ref-idr0");
+      CHECK(isLtrExperimentEnabled(param),
+          "--kp-ref-interval is mutually exclusive with --ltr-use-interval");
+      CHECK(param->bIntraRefresh,
+          "--kp-ref-interval is incompatible with --intra-refresh");
     }
 
     CHECK(param->uhdBluray == 1 && (X265_DEPTH != 10 || param->internalCsp != 1 || param->interlaceMode != 0),
@@ -2518,6 +2554,9 @@ void x265_copy_params(x265_param* dst, x265_param* src)
     dst->singleRefPocLsbBits = src->singleRefPocLsbBits;
     dst->ltrUseInterval = src->ltrUseInterval;
     dst->idrSegmentInterval = src->idrSegmentInterval;
+    dst->kpRefInterval = src->kpRefInterval;
+    dst->kpRefScenecutKeyframeMin = src->kpRefScenecutKeyframeMin;
+    dst->kpRefScenecutKeyframeMax = src->kpRefScenecutKeyframeMax;
     dst->bEnableHME = src->bEnableHME;
     if (src->bEnableHME)
     {

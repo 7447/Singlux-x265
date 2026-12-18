@@ -58,7 +58,7 @@ public:
     ~ScalingList();
 
     bool     init();
-    void     setDefaultScalingList();
+    void     setDefaultScalingList(bool singlux4x4 = false);
     bool     parseScalingList(const char* filename);
     void     setupQuantMatrices(int internalCsp);
 

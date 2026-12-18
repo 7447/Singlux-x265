@@ -69,7 +69,17 @@ void Slice::setRefPicList(PicList& picList)
         }
     }
 
-    X265_CHECK(m_rps.numberOfPictures == m_rps.numberOfNegativePictures + m_rps.numberOfPositivePictures,
+    for (; i < m_rps.numberOfNegativePictures + m_rps.numberOfPositivePictures + m_rps.numberOfLongTermPictures; i++)
+    {
+        if (m_rps.bUsed[i])
+        {
+            refPic = picList.getPOC(m_rps.poc[i]);
+            refPicSetLtCurr[numPocLtCurr] = refPic;
+            numPocLtCurr++;
+        }
+    }
+
+    X265_CHECK(m_rps.numberOfPictures == m_rps.numberOfNegativePictures + m_rps.numberOfPositivePictures + m_rps.numberOfLongTermPictures,
                "unexpected picture in RPS\n");
 
     // ref_pic_list_init
@@ -151,8 +161,10 @@ void Slice::disableWeights()
  * order */
 void RPS::sortDeltaPOC()
 {
+    int numShortTermPictures = numberOfNegativePictures + numberOfPositivePictures;
+
     // sort in increasing order (smallest first)
-    for (int j = 1; j < numberOfPictures; j++)
+    for (int j = 1; j < numShortTermPictures; j++)
     {
         int dPOC = deltaPOC[j];
         bool used = bUsed[j];

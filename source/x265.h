@@ -1840,14 +1840,24 @@ typedef struct x265_param
     /* Experimental: force POC 0 as the only L0 reference for all P-frames after the first IDR. */
     int       bSingleRefIDR0;
 
-    /* Experimental: force SPS log2_max_pic_order_cnt_lsb when single-ref-idr0 is enabled. */
+    /* Experimental: force SPS log2_max_pic_order_cnt_lsb when single-ref-idr0, kp-ref-interval or ltr-use-interval is enabled. */
     int       singleRefPocLsbBits;
 
-    /* Experimental: every N frames, use the current segment root (IDR) as reference. */
+    /* Experimental: every N frames, use the most recent IDR as a long-term reference root. */
     int       ltrUseInterval;
 
-    /* Experimental: create a new IDR segment boundary every M frames. */
+    /* Deprecated experimental field. LTR root now follows the most recent IDR chosen by normal scenecut logic. */
     int       idrSegmentInterval;
+
+    /* Experimental: every N frames, mark a KP frame that references the current
+     * segment root (last IDR). Non-KP P-frames continue to reference the
+     * immediately previous frame until the next scenecut IDR. */
+    int       kpRefInterval;
+
+    /* Internal: preserve the user-selected scenecut window when kp-ref disables
+     * periodic keyframes by stretching keyframeMax for the actual encode path. */
+    int       kpRefScenecutKeyframeMin;
+    int       kpRefScenecutKeyframeMax;
 
     /*Input sequence bit depth. It can be either 8bit, 10bit or 12bit.*/
     int       sourceBitDepth;
